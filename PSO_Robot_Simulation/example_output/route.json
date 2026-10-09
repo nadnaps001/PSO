@@ -1,0 +1,96 @@
+{
+  "model": "Static 2D circular robot, piecewise-linear waypoint route",
+  "units": "arbitrary world units",
+  "settings": {
+    "particles": 48,
+    "waypoints": 5,
+    "iterations": 350,
+    "w_start": 0.85,
+    "w_end": 0.35,
+    "c1": 1.7,
+    "c2": 1.7,
+    "smoothness_weight": 0.8,
+    "velocity_limit": 0.15,
+    "seed": 7
+  },
+  "world": {
+    "size": [
+      100.0,
+      80.0
+    ],
+    "start": [
+      8.0,
+      10.0
+    ],
+    "goal": [
+      92.0,
+      70.0
+    ],
+    "obstacles": [
+      [
+        30.0,
+        25.0,
+        10.0
+      ],
+      [
+        51.0,
+        47.0,
+        12.0
+      ],
+      [
+        72.0,
+        25.0,
+        9.0
+      ],
+      [
+        76.0,
+        64.0,
+        7.0
+      ]
+    ],
+    "robot_radius": 1.4,
+    "clearance_margin": 1.1
+  },
+  "iterations_completed": 350,
+  "optimization_finished": true,
+  "collision_weight": 1000.0,
+  "metrics": {
+    "fitness": 113.84061771457498,
+    "distance": 113.6049067170753,
+    "smoothness": 0.29463874687460534,
+    "penalty": 0.0,
+    "hits": 0,
+    "clearance": 1.10000415519329,
+    "safe": true
+  },
+  "route": [
+    [
+      8.0,
+      10.0
+    ],
+    [
+      18.488494061249902,
+      30.467483860126954
+    ],
+    [
+      24.154911818458793,
+      38.08789135844807
+    ],
+    [
+      36.26789940619617,
+      52.70714355650337
+    ],
+    [
+      42.531724609030206,
+      59.06550207781281
+    ],
+    [
+      74.99567932449256,
+      73.99453723156857
+    ],
+    [
+      92.0,
+      70.0
+    ]
+  ]
+}
