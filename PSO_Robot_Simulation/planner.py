@@ -143,12 +143,20 @@ class World:
         return bool(self.metrics(route)["safe"][0])
 
 
+@dataclass(frozen=True)
+class RouteSnapshot:
+    iteration: int
+    route: np.ndarray
+    distance: float
+
+
 class Swarm:
     """General global-best PSO; objective maps (N, D) positions to N costs."""
-    def __init__(self, objective, lower, upper, settings, initial=None):
+    def __init__(self, objective, lower, upper, settings, initial=None, *, on_best=None):
         settings.validate()
         self.settings = settings
         self.objective = objective
+        self.on_best = on_best
         self.lower = np.asarray(lower, dtype=float)
         self.upper = np.asarray(upper, dtype=float)
         if (self.lower.ndim != 1 or self.lower.shape != self.upper.shape
@@ -170,11 +178,16 @@ class Swarm:
         self.pbest = self.position.copy()
         self.pbest_cost = self._evaluate()
         best = int(np.argmin(self.pbest_cost))
-        self.gbest = self.pbest[best].copy()
-        self.gbest_cost = float(self.pbest_cost[best])
         self.iteration = 0
+        self._set_best(best)
         self.history = [self.gbest_cost]  # Includes iteration zero.
         self.inertia = settings.w_start
+
+    def _set_best(self, index):
+        self.gbest = self.pbest[index].copy()
+        self.gbest_cost = float(self.pbest_cost[index])
+        if self.on_best is not None:
+            self.on_best(self.iteration, self.gbest)
 
     def _evaluate(self):
         costs = np.asarray(self.objective(self.position), dtype=float)
@@ -209,10 +222,9 @@ class Swarm:
         self.pbest[improved] = self.position[improved]
         self.pbest_cost[improved] = cost[improved]
         best = int(np.argmin(self.pbest_cost))
-        if self.pbest_cost[best] < self.gbest_cost:
-            self.gbest = self.pbest[best].copy()
-            self.gbest_cost = float(self.pbest_cost[best])
         self.iteration += 1
+        if self.pbest_cost[best] < self.gbest_cost:
+            self._set_best(best)
         self.history.append(self.gbest_cost)
 
 
@@ -239,7 +251,17 @@ class PathPlanner:
         n = s.particles // 2
         perturbation = rng.normal(0, 0.20, (n, s.waypoints, 2)) * (w.upper - w.lower)
         initial[:n] = (line + perturbation).reshape(n, -1)
-        self.swarm = Swarm(self.fitness, lower, upper, s, initial)
+        self.first_safe = None
+        self.swarm = Swarm(self.fitness, lower, upper, s, initial, on_best=self._record_first_safe)
+
+    def _record_first_safe(self, iteration, position):
+        # The collision penalty ensures the first feasible batch produces a new global best.
+        if self.first_safe is None:
+            route = self.world.routes(position)[0]
+            metrics = self.world.metrics(route)
+            if metrics["safe"][0]:
+                route.setflags(write=False)
+                self.first_safe = RouteSnapshot(iteration, route, float(metrics["distance"][0]))
 
     def evaluate(self, positions):
         return self.world.metrics(self.world.routes(positions),
@@ -262,18 +284,30 @@ class PathPlanner:
         return self.best_route.copy()
 
 
-def point_along_route(route, distance):
+def route_distances(route):
+    """Distance from the start to each waypoint, including the goal."""
+    vectors = np.diff(np.asarray(route, dtype=float), axis=0)
+    return np.r_[0.0, np.cumsum(np.linalg.norm(vectors, axis=1))]
+
+
+def point_along_route(route, distance, cumulative=None):
     """Arc-length interpolation gives constant-speed robot movement.
 
-    Returns (point, direction, travelled distance); skips zero-length segments.
+    Pass route_distances(route) to reuse the same distance table during playback.
+    Returns (point, direction, travelled distance), skipping zero-length segments.
     """
     route = np.asarray(route, dtype=float)
-    vectors = np.diff(route, axis=0)
-    lengths = np.linalg.norm(vectors, axis=1)
-    cumulative = np.r_[0.0, np.cumsum(lengths)]
+    if cumulative is None:
+        cumulative = route_distances(route)
     distance = float(np.clip(distance, 0, cumulative[-1]))
-    index = min(int(np.searchsorted(cumulative, distance, side="right") - 1), len(lengths) - 1)
-    fraction = (distance - cumulative[index]) / lengths[index] if lengths[index] > EPS else 0
-    point = route[index] + fraction * vectors[index]
-    direction = vectors[index] / lengths[index] if lengths[index] > EPS else np.array([1.0, 0.0])
+    at_goal = distance == cumulative[-1]
+    side = "left" if at_goal else "right"  # Keep the arrival heading through duplicate endpoints.
+    index = max(0, int(np.searchsorted(cumulative, distance, side=side)) - 1)
+    length = cumulative[index + 1] - cumulative[index]
+    if length == 0:
+        return route[-1].copy(), np.array([1.0, 0.0]), distance
+    vector = route[index + 1] - route[index]
+    fraction = (distance - cumulative[index]) / length
+    point = route[-1].copy() if at_goal else route[index] + fraction * vector
+    direction = vector / np.linalg.norm(vector)
     return point, direction, distance

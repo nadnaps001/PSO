@@ -1,13 +1,12 @@
 # Validation results
 
-Measured on 4 October 2026 with Python 3.12.14, NumPy 2.3.5, Pygame 2.6.1,
-and SDL 2.28.4. The graphics checks used SDL's dummy display, and the initial
-and final interface images were visually inspected. Mouse/keyboard behavior
-on the user's own desktop has not been tested.
+The stored parameter experiments and mathematical benchmarks were measured on
+4 October 2026 with Python 3.12.14 and NumPy 2.3.5.
 
 ## Automated checks
 
-`python checks.py` passed **18 checks** in approximately 1.46 seconds.
+On 29 November 2026, `python checks.py` passed **22 checks** on Windows with
+Python 3.14.5, NumPy 2.3.5, pygame-ce 2.5.8, and SDL's dummy display.
 
 The checks cover segment collisions with safe endpoints, tangent rejection,
 robot radius and margin, endpoint projection, zero-length segments, batch
@@ -15,7 +14,10 @@ evaluation, wall bounds, invalid geometry, bend measurement, seed repeatability,
 monotonic global-best score, velocity/iteration limits, penalty dominance under
 large smoothness weights, Sphere convergence, robot interpolation, 1,000 robot
 clearance samples, pause/single-step/drive/replay/reset, resized rendering,
-exports, and refusal to animate an unsafe route.
+exports, and refusal to animate an unsafe route. They also cover a first safe
+route at initialization, one found during search, and a run that ends without
+one. The interface checks exercise the overlay and chart controls, both trail
+colors, and arrival and replay with seed 1 and seven intermediate waypoints.
 
 ## Default demonstration
 
@@ -24,6 +26,7 @@ exports, and refusal to animate an unsafe route.
 | Seed | 7 |
 | Particles / intermediate waypoints / iterations | 48 / 5 / 350 |
 | Initial best fitness | 1,607.78 (unsafe) |
+| First safe route | Iteration 5, length 183.629576 world units |
 | Final best fitness | 113.840618 |
 | Final path length | 113.604907 world units |
 | Final turn measure | 0.294639 |

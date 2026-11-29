@@ -13,7 +13,7 @@ from pathlib import Path
 os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 import numpy as np
 import pygame
-from planner import Settings, World, PathPlanner, point_along_route
+from planner import Settings, World, PathPlanner, point_along_route, route_distances
 
 WIDTH, HEIGHT = 1280, 800
 BG = (12, 19, 30)
@@ -26,6 +26,8 @@ CYAN = (90, 179, 228)
 ORANGE = (242, 158, 93)
 PURPLE = (179, 156, 245)
 GRID = (29, 43, 59)
+REMAINING = (71, 119, 125)
+ROBOT_SPEED = 12.0  # World units per second.
 
 
 def export_result(planner, directory):
@@ -33,6 +35,7 @@ def export_result(planner, directory):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     world, swarm = planner.world, planner.swarm
+    first = planner.first_safe
     report = {
         "model": "Static 2D circular robot, piecewise-linear waypoint route",
         "units": "arbitrary world units",
@@ -45,6 +48,8 @@ def export_result(planner, directory):
         "collision_weight": planner.collision_weight,
         "metrics": planner.best_metrics,
         "route": planner.best_route.tolist(),
+        "first_safe": ({"iteration": first.iteration, "distance": first.distance,
+                        "route": first.route.tolist()} if first else None),
     }
     (directory / "route.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     with (directory / "convergence.csv").open("w", newline="", encoding="utf-8") as file:
@@ -63,16 +68,23 @@ class Simulator:
         pygame.display.set_caption("PSO Robot Navigator | Momentum + Memory + Cooperation")
         self.canvas = pygame.Surface((WIDTH, HEIGHT))
         self.clock = pygame.time.Clock()
+        installed = set(pygame.font.get_fonts())
+        family = next((name for name in ("inter", "dejavusans", "tahoma", "helvetica")
+                       if name in installed), None)
         self.fonts = {
-            "title": pygame.font.SysFont("dejavusans", 30, bold=True),
-            "heading": pygame.font.SysFont("dejavusans", 22, bold=True),
-            "number": pygame.font.SysFont("dejavusans", 25, bold=True),
-            "body": pygame.font.SysFont("dejavusans", 15),
-            "small": pygame.font.SysFont("dejavusans", 12),
+            "title": pygame.font.SysFont(family, 32, bold=True),
+            "heading": pygame.font.SysFont(family, 24, bold=True),
+            "number": pygame.font.SysFont(family, 25, bold=True),
+            "display": pygame.font.SysFont(family, 42, bold=True),
+            "body": pygame.font.SysFont(family, 16),
+            "small": pygame.font.SysFont(family, 13),
         }
         self.map_rect = pygame.Rect(28, 125, 800, 640)
         self.scale = self.map_rect.width / 100
         self.buttons = {
+            "compare": pygame.Rect(658, 88, 170, 29),
+            "full": pygame.Rect(1070, 462, 74, 27),
+            "recent": pygame.Rect(1148, 462, 82, 27),
             "start": pygame.Rect(874, 643, 169, 42),
             "drive": pygame.Rect(1055, 643, 175, 42),
             "reset": pygame.Rect(874, 695, 169, 34),
@@ -81,6 +93,8 @@ class Simulator:
         self.iterations_per_second = 35
         self.show_swarm = True
         self.show_baseline = True
+        self.show_first_safe = True
+        self.recent_chart = False
         self.toast = ""
         self.toast_time = 0
         self.reset()
@@ -92,6 +106,7 @@ class Simulator:
         self.step_budget = 0.0
         self.travelled = 0.0
         self.execution_route = None
+        self.execution_distances = None
         self.robot_point = self.planner.world.start.copy()
         self.robot_direction = np.array([1.0, 0.0])
 
@@ -111,10 +126,11 @@ class Simulator:
             self.phase = "failed"
             return
         self.execution_route = route
+        self.execution_distances = route_distances(route)
         self.travelled = 0
-        self.robot_point, self.robot_direction, _ = point_along_route(route, 0)
+        self.robot_point, self.robot_direction, _ = point_along_route(route, 0, self.execution_distances)
         self.paused = False
-        self.phase = "driving"
+        self.phase = "driving" if self.execution_distances[-1] else "complete"
 
     def toggle_start_pause(self):
         if self.phase == "ready":
@@ -142,6 +158,10 @@ class Simulator:
         elif name == "seed":
             self.settings.seed += 1
             self.reset()
+        elif name == "compare" and self.planner.first_safe is not None:
+            self.show_first_safe = not self.show_first_safe
+        elif name in ("full", "recent") and self.execution_route is None:
+            self.recent_chart = name == "recent"
 
     def export(self):
         try:
@@ -184,6 +204,10 @@ class Simulator:
                 self.show_swarm = not self.show_swarm
             elif key == pygame.K_b:
                 self.show_baseline = not self.show_baseline
+            elif key == pygame.K_f:
+                self.activate("compare")
+            elif key == pygame.K_z:
+                self.activate("full" if self.recent_chart else "recent")
             elif key == pygame.K_e:
                 self.export()
             elif key in (pygame.K_1, pygame.K_2, pygame.K_3):
@@ -205,12 +229,9 @@ class Simulator:
                     self.finish_search()
                     break
         elif self.phase == "driving":
-            # Constant physical speed (12 world units/second), unrelated to PSO.
-            self.travelled += 12 * elapsed
             self.robot_point, self.robot_direction, self.travelled = point_along_route(
-                self.execution_route, self.travelled)
-            total = np.linalg.norm(np.diff(self.execution_route, axis=0), axis=1).sum()
-            if self.travelled >= total:
+                self.execution_route, self.travelled + ROBOT_SPEED * elapsed, self.execution_distances)
+            if self.travelled >= self.execution_distances[-1]:
                 self.phase = "complete"
 
     def xy(self, point):
@@ -220,24 +241,22 @@ class Simulator:
 
     def text(self, value, x, y, style="body", color=TEXT, center=False):
         surface = self.fonts[style].render(str(value), True, color)
-        rectangle = surface.get_rect()
-        rectangle.midtop = (x, y) if center else rectangle.midtop
-        if not center:
-            rectangle.topleft = (x, y)
+        rectangle = surface.get_rect(midtop=(x, y)) if center else surface.get_rect(topleft=(x, y))
         self.canvas.blit(surface, rectangle)
 
     def dashed_line(self, start, end, color, width=1):
-        start, end = np.asarray(start, float), np.asarray(end, float)
-        length = np.linalg.norm(end - start)
+        start = pygame.Vector2(start)
+        vector = pygame.Vector2(end) - start
+        length = vector.length()
         if length == 0:
             return
-        direction = (end - start) / length
-        for offset in np.arange(0, length, 14):
-            a = tuple(np.rint(start + offset * direction).astype(int))
-            b = tuple(np.rint(start + min(offset + 7, length) * direction).astype(int))
+        direction = vector / length
+        for offset in range(0, int(np.ceil(length)), 14):
+            a = start + offset * direction
+            b = start + min(offset + 7, length) * direction
             pygame.draw.line(self.canvas, color, a, b, width)
 
-    def draw_map(self):
+    def draw_map(self, metrics):
         w = self.planner.world
         pygame.draw.rect(self.canvas, MAP_BG, self.map_rect, border_radius=14)
         # Clip map drawing so no candidate line can spill into the interface.
@@ -272,15 +291,30 @@ class Simulator:
             pygame.draw.circle(self.canvas, (159, 106, 73), center, round(radius * self.scale), 2)
             self.text(f"O{index:02}", center[0], center[1] - 9, "body", ORANGE, True)
 
-        route = self.planner.best_route
-        color = MINT if self.planner.best_metrics["safe"] else ORANGE
-        pygame.draw.lines(self.canvas, color, False, [self.xy(p) for p in route], 3)
-        for index, point in enumerate(route[1:-1], start=1):
-            pygame.draw.circle(self.canvas, BG, self.xy(point), 5)
-            pygame.draw.circle(self.canvas, color, self.xy(point), 5, 2)
+        first = self.planner.first_safe
+        if self.show_first_safe and first is not None:
+            first_pixels = [self.xy(p) for p in first.route]
+            for start, end in zip(first_pixels, first_pixels[1:]):
+                self.dashed_line(start, end, PURPLE, 2)
+
+        driving = self.execution_route is not None
+        route = self.execution_route if driving else self.planner.best_route
+        pixels = [self.xy(p) for p in route]
+        color = MINT if metrics["safe"] else ORANGE
+        if driving:
+            pygame.draw.lines(self.canvas, REMAINING, False, pixels, 3)
+            visited = self.execution_distances.searchsorted(self.travelled, side="right")
+            trail = pixels[:visited] + [self.xy(self.robot_point)]
+            pygame.draw.lines(self.canvas, MINT, False, trail, 5)
+        else:
+            visited = len(pixels)
+            pygame.draw.lines(self.canvas, color, False, pixels, 4)
+        for index, center in enumerate(pixels[1:-1], start=1):
+            tint = REMAINING if index >= visited else color
+            pygame.draw.circle(self.canvas, MAP_BG, center, 5)
+            pygame.draw.circle(self.canvas, tint, center, 5, 2)
             if not self.show_swarm or self.phase in ("planned", "driving", "complete"):
-                self.text(f"P{index}", self.xy(point)[0] + 8, self.xy(point)[1] - 18,
-                          "small", color)
+                self.text(f"P{index}", center[0] + 8, center[1] - 20, "small", tint)
 
         for point, name, tint in ((w.start, "START", MINT), (w.goal, "GOAL", PURPLE)):
             center = self.xy(point)
@@ -299,9 +333,6 @@ class Simulator:
         self.canvas.set_clip(None)
         pygame.draw.rect(self.canvas, GRID, self.map_rect, 1, border_radius=14)
         self.text("100 x 80 world units", 42, 742, "small", MUTED)
-        if self.phase == "complete":
-            pygame.draw.rect(self.canvas, (24, 60, 52), (270, 142, 318, 38), border_radius=19)
-            self.text("Destination reached", 429, 150, "body", MINT, True)
 
     def metric_card(self, x, y, label, value, color=TEXT):
         pygame.draw.rect(self.canvas, (27, 40, 57), (x, y, 172, 70), border_radius=10)
@@ -309,86 +340,196 @@ class Simulator:
         self.text(value, x + 13, y + 28, "number", color)
 
     def draw_graph(self):
-        rect = pygame.Rect(882, 507, 340, 82)
-        history = np.asarray(self.planner.swarm.history)
-        log_cost = np.log1p(history)
-        low, high = float(log_cost.min()), float(log_cost.max())
-        high = max(high, low + 0.01)
-        for offset in (0, 0.5, 1):
-            y = rect.bottom - int(offset * rect.height)
+        swarm = self.planner.swarm
+        start = max(0, swarm.iteration - 50) if self.recent_chart else 0
+        end = swarm.iteration if self.recent_chart else self.settings.iterations
+        history = np.asarray(swarm.history[start:])
+        values = history if self.recent_chart else np.log1p(history)
+        rect = pygame.Rect(948, 520, 274, 71)
+        self.text("Convergence", 874, 461, "body")
+        self.text("Fitness  /  " + ("linear scale" if self.recent_chart else "log scale"),
+                  874, 485, "small", MUTED)
+        self.button("full", "Full run", selected=not self.recent_chart)
+        self.button("recent", "Last 50", selected=self.recent_chart)
+        for y in (rect.top, rect.centery, rect.bottom):
             pygame.draw.line(self.canvas, GRID, (rect.left, y), (rect.right, y))
-        if len(history) > 1:
-            points = [(rect.left + i * rect.width / self.settings.iterations,
-                       rect.bottom - (value - low) / (high - low) * rect.height)
-                      for i, value in enumerate(log_cost)]
-            pygame.draw.lines(self.canvas, MINT, False, points, 2)
-            pygame.draw.circle(self.canvas, MINT, (round(points[-1][0]), round(points[-1][1])), 3)
-        self.text("0", rect.left, 597, "small", MUTED)
-        self.text(str(self.settings.iterations), rect.right - 28, 597, "small", MUTED)
-        self.text("log(1 + fitness)  /  iteration", 957, 597, "small", MUTED)
 
-    def button(self, name, label, enabled=True, primary=False):
+        # Best-so-far fitness is monotonic. Label a flat window with its actual value.
+        xs = rect.left + np.arange(len(values)) * rect.width / max(1, end - start)
+        span = values[0] - values[-1]
+        if span > 0:
+            ys = rect.top + (values[0] - values) / span * rect.height
+            digits = int(np.clip(1 - np.floor(np.log10(history[0] - history[-1])), 0, 8))
+            ticks = [(rect.top, history[0]), (rect.bottom, history[-1])]
+        else:
+            ys = np.full(len(values), rect.centery)
+            digits = 2
+            ticks = [(rect.centery, history[0])]
+        for y, value in ticks:
+            label = f"{value:,.{digits}f}"
+            self.text(label, rect.left - 8 - self.fonts["small"].size(label)[0],
+                      y - self.fonts["small"].get_height() // 2, "small", MUTED)
+        points = list(zip(xs.round().astype(int), ys.round().astype(int)))
+        if len(history) > 1:
+            pygame.draw.lines(self.canvas, MINT, False, points, 2)
+        pygame.draw.circle(self.canvas, MINT, points[-1], 3)
+        first = self.planner.first_safe
+        if first is not None and start <= first.iteration <= swarm.iteration:
+            x, y = points[first.iteration - start]
+            self.dashed_line((x, rect.top), (x, rect.bottom), PURPLE)
+            pygame.draw.circle(self.canvas, PURPLE, (x, y), 4)
+            label = f"First safe · {first.iteration}"
+            label_x = min(x + 6, rect.right - self.fonts["small"].size(label)[0])
+            self.text(label, label_x, rect.top - 20, "small", PURPLE)
+        self.text(str(start), rect.left, 599, "small", MUTED)
+        self.text("Iteration", rect.centerx, 599, "small", MUTED, True)
+        if end != start:
+            self.text(str(end), rect.right - self.fonts["small"].size(str(end))[0], 599, "small", MUTED)
+
+    def button(self, name, label, enabled=True, primary=False, selected=False):
         rect = self.buttons[name]
         hovered = rect.collidepoint(self.logical_mouse(pygame.mouse.get_pos()))
-        color = MINT if primary and enabled else (38, 55, 74)
-        if hovered and enabled and not primary:
-            color = (51, 73, 95)
         if not enabled:
-            color = (27, 39, 53)
+            color, tint = (27, 39, 53), (119, 137, 157)
+        elif primary:
+            color, tint = MINT, BG
+        elif selected:
+            color, tint = (39, 66, 71), MINT
+        else:
+            color = (51, 73, 95) if hovered else (38, 55, 74)
+            tint = TEXT
         pygame.draw.rect(self.canvas, color, rect, border_radius=8)
-        tint = BG if primary and enabled else TEXT if enabled else (92, 111, 132)
-        self.text(label, rect.centerx, rect.top + (10 if rect.height > 35 else 7),
-                  "body" if rect.height > 35 else "small", tint, True)
+        if enabled and selected:
+            pygame.draw.line(self.canvas, MINT, (rect.left + 9, rect.bottom - 2),
+                             (rect.right - 9, rect.bottom - 2), 2)
+        style = "body" if rect.height > 35 else "small"
+        self.text(label, rect.centerx, rect.centery - self.fonts[style].get_height() // 2,
+                  style, tint, True)
 
-    def draw_sidebar(self):
-        p, s = self.planner, self.planner.swarm
-        m = p.best_metrics
-        pygame.draw.rect(self.canvas, PANEL, (852, 125, 400, 640), border_radius=14)
-        self.text("02 / ROBOT EXECUTION" if self.phase in ("driving", "complete")
-                  else "01 / PSO OPTIMIZATION", 874, 146, "small", MINT)
-        labels = {"ready": "Ready to optimize", "optimizing": "Searching routes...",
-                  "planned": "Route validated", "driving": "Robot navigating...",
-                  "complete": "Goal reached", "failed": "No safe route found"}
-        self.text("Paused" if self.paused else labels[self.phase], 874, 173, "heading")
-        self.text("One particle = one complete route", 874, 210, "body", MUTED)
-        self.metric_card(874, 246, "ITERATION", f"{s.iteration} / {self.settings.iterations}")
+    def draw_comparison(self, distance, y):
+        self.text("FIRST SAFE ROUTE", 874, y, "small", PURPLE)
+        first = self.planner.first_safe
+        if first is None:
+            message = "No safe route recorded" if self.phase == "failed" else "Waiting for a collision-free route"
+            self.text(message, 874, y + 18, "body", MUTED)
+            return
+        self.text(f"Iteration {first.iteration}  ·  {first.distance:.2f} u", 874, y + 18)
+        change = "Same length"
+        if distance != first.distance:
+            difference = abs(distance - first.distance)
+            if first.distance:
+                percent = 100 * difference / first.distance
+                amount = f"{percent:.1f}%" if percent >= 0.05 else "<0.1%"
+            else:
+                amount = f"{difference:.2f} u"
+            direction = "shorter" if distance < first.distance else "longer"
+            change = f"Best is {amount} {direction}"
+        self.text(change, 1230 - self.fonts["body"].size(change)[0], y + 18, "body", TEXT)
+
+    def draw_search_stats(self, m):
+        safety_text = ("Collision-free" if m["safe"] else
+                       f"{m['hits']} unsafe contact" + ("" if m["hits"] == 1 else "s"))
+        self.text(safety_text, 874, 210, "body", MINT if m["safe"] else ORANGE)
+        iteration = self.planner.swarm.iteration
+        self.metric_card(874, 246, "ITERATION", f"{iteration} / {self.settings.iterations}")
         self.metric_card(1058, 246, "BEST FITNESS", f"{m['fitness']:,.2f}")
         self.metric_card(874, 326, "PATH LENGTH", f"{m['distance']:.2f} u")
         self.metric_card(1058, 326, "MIN. BODY CLEARANCE", f"{m['clearance']:.2f} u",
                          MINT if m['safe'] else ORANGE)
-        safety_text = ("Collision-free  /  penalty 0" if m["safe"]
-                       else f"Unsafe best  /  {m['hits']} segment-obstacle hits")
-        self.text(safety_text, 874, 408, "body", MINT if m["safe"] else ORANGE)
-        self.text(f"{self.settings.particles} particles   |   {self.settings.waypoints} waypoints   |   seed {self.settings.seed}",
-                  874, 436, "small", MUTED)
-        self.text(f"w {s.inertia:.2f}   c1 {self.settings.c1:g}   c2 {self.settings.c2:g}   |   {self.iterations_per_second} iter/s",
-                  874, 458, "small", MUTED)
-        self.text("BEST-SO-FAR CONVERGENCE", 874, 485, "small", TEXT)
         self.draw_graph()
-        start_label = ("Start search" if self.phase == "ready" else "Resume" if self.paused
-                       else "Pause" if self.phase in ("optimizing", "driving") else "Search finished")
+
+    def draw_drive_stats(self):
+        total = self.execution_distances[-1]
+        fraction = self.travelled / total if total else 1.0
+        self.text(f"Robot position    x {self.robot_point[0]:.1f}    y {self.robot_point[1]:.1f}",
+                  874, 210, "body", MUTED)
+        pygame.draw.rect(self.canvas, (26, 48, 53), (874, 246, 356, 137), border_radius=10)
+        self.text("DISTANCE TO GOAL ALONG ROUTE", 888, 256, "small", MUTED)
+        self.text(f"{total - self.travelled:.2f} u", 887, 275, "display", MINT)
+        bar = pygame.Rect(888, 343, 328, 7)
+        pygame.draw.rect(self.canvas, REMAINING, bar, border_radius=3)
+        filled = bar.copy()
+        filled.width = round(fraction * bar.width)
+        if filled.width:
+            pygame.draw.rect(self.canvas, MINT, filled, border_radius=3)
+        self.text(f"{int(fraction * 100)}% complete", 888, 356, "small", TEXT)
+        self.metric_card(874, 398, "DISTANCE TRAVELED", f"{self.travelled:.2f} u")
+        self.metric_card(1058, 398, "ROUTE LENGTH", f"{total:.2f} u")
+
+    def draw_sidebar(self, metrics):
+        driving = self.execution_route is not None
+        pygame.draw.rect(self.canvas, PANEL, (852, 125, 400, 640), border_radius=14)
+        self.text("ROBOT EXECUTION" if driving else "SWARM OPTIMIZATION", 874, 146, "small", MINT)
+        labels = {"ready": "Ready to optimize", "optimizing": "Searching routes",
+                  "planned": "Route validated", "driving": "Robot navigating",
+                  "complete": "Goal reached", "failed": "No safe route found"}
+        status = labels[self.phase]
+        if self.paused:
+            status = "Drive paused" if driving else "Search paused"
+        self.text(status, 874, 173, "heading")
+        if driving:
+            self.draw_drive_stats()
+        else:
+            self.draw_search_stats(metrics)
+        self.draw_comparison(metrics["distance"], 496 if driving else 404)
+        start_label = {"ready": "Start search", "planned": "Search finished",
+                       "failed": "Search finished", "complete": "Drive complete"}.get(
+                           self.phase, "Resume" if self.paused else "Pause")
         self.button("start", start_label, self.phase in ("ready", "optimizing", "driving"), True)
         self.button("drive", "Replay robot" if self.phase == "complete" else "Drive robot",
-                    self.phase in ("planned", "complete"))
+                    self.phase in ("planned", "complete"), primary=True)
         self.button("reset", "Reset same seed  [R]")
-        self.button("seed", "New random seed  [G]")
-        self.text(self.toast if self.toast_time else "SPACE pause   N step   D drive   E export",
+        self.button("seed", "Next seed  [G]")
+        shortcuts = {"ready": "SPACE start    N step", "optimizing": "SPACE pause / resume    N step",
+                     "planned": "D drive", "failed": "G next seed", "driving": "SPACE pause / resume",
+                     "complete": "D replay"}[self.phase] + "    E export"
+        self.text(self.toast if self.toast_time else shortcuts,
                   874, 742, "small", MINT if self.toast_time else MUTED)
+
+    def draw_legend(self, safe):
+        if self.execution_route is not None:
+            entries = [("Traveled", MINT), ("Remaining", REMAINING)]
+        else:
+            entries = [("Best safe route", MINT)] if safe else [("Best candidate", ORANGE)]
+            if self.show_swarm and self.phase in ("ready", "optimizing"):
+                entries.append(("Swarm routes", CYAN))
+        first_available = self.planner.first_safe is not None
+        if first_available and self.show_first_safe:
+            entries.append(("First safe route", PURPLE))
+        x = 28
+        for label, color in entries:
+            if color == PURPLE:
+                self.dashed_line((x, 104), (x + 23, 104), color, 2)
+            elif color == CYAN:
+                pygame.draw.line(self.canvas, CYAN, (x, 102), (x + 23, 102))
+                pygame.draw.line(self.canvas, ORANGE, (x, 106), (x + 23, 106))
+            else:
+                pygame.draw.line(self.canvas, color, (x, 104), (x + 23, 104), 3)
+            self.text(label, x + 31, 94, "small", MUTED)
+            x += self.fonts["small"].size(label)[0] + 51
+        pygame.draw.circle(self.canvas, ORANGE, (x + 6, 104), 6, 1)
+        self.text("Clearance halo", x + 20, 94, "small", MUTED)
+        label = "Hide first safe  [F]" if first_available and self.show_first_safe else "Show first safe  [F]"
+        self.button("compare", label, enabled=first_available, selected=first_available and self.show_first_safe)
 
     def draw(self):
         self.canvas.fill(BG)
-        self.text("PSO Robot Navigator", 28, 24, "title")
-        self.text("Momentum + memory + cooperation", 29, 67, "body", MUTED)
-        self.text("STATIC WORLD / KNOWN OBSTACLES", 942, 32, "small", MUTED)
-        self.text("Search first. Validate. Then drive.", 942, 55, "body", MINT)
-        for x, color, label in ((29, CYAN, "Candidate paths"), (205, MINT, "Best safe route"),
-                                (381, ORANGE, "Obstacle + clearance halo")):
-            pygame.draw.circle(self.canvas, color, (x + 5, 109), 4)
-            self.text(label, x + 17, 100, "small", MUTED)
-        self.draw_map()
-        self.draw_sidebar()
-        self.text("S show/hide swarm   B baseline   1 / 2 / 3 search speed   ESC quit", 28, 776,
-                  "small", MUTED)
+        self.text("PSO Robot Navigator", 28, 15, "title")
+        self.text("Particle swarm path planning  ·  One particle per route", 29, 62, "body", MUTED)
+        s = self.settings
+        self.text(f"Seed {s.seed}   ·   {s.particles} particles   ·   {s.waypoints} waypoints", 874, 26)
+        if self.execution_route is None:
+            detail = f"Inertia {self.planner.swarm.inertia:.2f}    c1 {s.c1:g}    c2 {s.c2:g}    ·    {self.iterations_per_second} iter/s"
+            shortcuts = "S swarm    B baseline    Z chart range    1 / 2 / 3 search speed    ESC quit"
+        else:
+            detail = f"Drive speed {ROBOT_SPEED:g} u/s    ·    Required clearance {self.planner.world.margin:g} u"
+            shortcuts = "B baseline    F first safe route    ESC quit"
+        self.text(detail, 874, 55, "small", MUTED)
+        metrics = self.planner.best_metrics
+        self.draw_legend(metrics["safe"])
+        self.draw_map(metrics)
+        self.draw_sidebar(metrics)
+        self.text(shortcuts, 28, 773, "small", MUTED)
         size = self.screen.get_size()
         ratio = min(size[0] / WIDTH, size[1] / HEIGHT)
         scaled = (max(1, round(WIDTH * ratio)), max(1, round(HEIGHT * ratio)))

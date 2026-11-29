@@ -35,18 +35,15 @@ def main():
         group = []
         for seed in range(args.seeds):
             planner = PathPlanner(settings=replace(settings, seed=seed))
-            first_safe = 0 if planner.best_metrics["safe"] else None
             start = perf_counter()
-            for _ in range(settings.iterations):
-                planner.swarm.step()
-                if first_safe is None and planner.best_metrics["safe"]:
-                    first_safe = planner.swarm.iteration
+            planner.run()
             seconds = perf_counter() - start
             metrics = planner.best_metrics
             row = {"variant": name, "seed": seed, "safe": metrics["safe"],
                    "fitness": metrics["fitness"], "distance": metrics["distance"],
                    "smoothness": metrics["smoothness"], "clearance": metrics["clearance"],
-                   "first_safe_iteration": first_safe, "seconds": seconds}
+                   "first_safe_iteration": planner.first_safe.iteration if planner.first_safe else None,
+                   "seconds": seconds}
             rows.append(row)
             group.append(row)
         safe_rows = [r for r in group if r["safe"]]

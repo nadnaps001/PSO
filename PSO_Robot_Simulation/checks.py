@@ -3,11 +3,13 @@
 Run: python checks.py
 The Pygame checks use SDL's dummy display, so no visible window is needed.
 """
+import json
 import os
 os.environ["SDL_VIDEODRIVER"] = "dummy"
 os.environ["PYGAME_HIDE_SUPPORT_PROMPT"] = "1"
 import tempfile
 import unittest
+from unittest.mock import patch
 import numpy as np
 from planner import World, Settings, Swarm, PathPlanner, point_along_route
 
@@ -55,6 +57,29 @@ class GeometryChecks(unittest.TestCase):
 
 
 class OptimizationChecks(unittest.TestCase):
+    def test_first_safe_snapshot_survives_later_improvements(self):
+        planner = PathPlanner()
+        self.assertIsNone(planner.first_safe)
+        for _ in range(5):
+            planner.swarm.step()
+        first = planner.first_safe
+        self.assertEqual(first.iteration, 5)
+        expected = planner.best_route.copy()
+        self.assertAlmostEqual(first.distance, planner.best_metrics["distance"])
+        planner.run()
+        self.assertIs(planner.first_safe, first)
+        np.testing.assert_array_equal(first.route, expected)
+        self.assertTrue(planner.world.is_safe(first.route))
+        self.assertLess(planner.best_metrics["distance"], first.distance)
+
+    def test_first_safe_at_initialization_and_absent_after_failure(self):
+        planner = PathPlanner(settings=Settings(seed=9))
+        self.assertEqual(planner.first_safe.iteration, 0)
+        np.testing.assert_array_equal(planner.first_safe.route, planner.best_route)
+        failed = PathPlanner(settings=Settings(iterations=1))
+        failed.run()
+        self.assertIsNone(failed.first_safe)
+
     def test_default_seed_and_other_seeds_find_safe_routes(self):
         for seed in (7, 0, 1, 2, 3, 4, 5, 6, 8, 9):
             planner = PathPlanner(settings=Settings(seed=seed))
@@ -112,6 +137,14 @@ class RobotChecks(unittest.TestCase):
         point, _, distance = point_along_route(route, 100)
         np.testing.assert_allclose(point, route[-1])
         self.assertEqual(distance, 7)
+        point, direction, distance = point_along_route(np.vstack([route, route[-1]]), 100)
+        np.testing.assert_array_equal(point, route[-1])
+        np.testing.assert_allclose(direction, [0, 1])
+        self.assertEqual(distance, 7)
+        point, direction, distance = point_along_route([[2, 2], [2, 2]], 10)
+        np.testing.assert_array_equal(point, [2, 2])
+        self.assertTrue(np.isfinite(direction).all())
+        self.assertEqual(distance, 0)
 
     def test_execution_samples_have_required_body_clearance(self):
         planner = PathPlanner()
@@ -169,11 +202,66 @@ class SimulatorChecks(unittest.TestCase):
         app.draw()
         with tempfile.TemporaryDirectory() as directory:
             result = export_result(app.planner, directory)
-            self.assertTrue((result / "route.json").exists())
+            report = json.loads((result / "route.json").read_text(encoding="utf-8"))
+            self.assertEqual(report["first_safe"]["iteration"], 5)
+            np.testing.assert_array_equal(report["first_safe"]["route"], app.planner.first_safe.route)
             self.assertTrue((result / "convergence.csv").exists())
         app.reset()
         self.assertEqual(app.phase, "ready")
         self.assertEqual(app.planner.swarm.iteration, 0)
+        self.assertIsNone(app.planner.first_safe)
+
+    def test_seven_waypoint_drive_reaches_goal_and_replays(self):
+        from simulator import Simulator, MINT, REMAINING
+        app = Simulator(Settings(seed=1, waypoints=7), autoplay=True)
+        app.planner.run()
+        app.finish_search()
+        self.assertEqual(app.phase, "driving")
+        for _ in range(50):
+            app.update(0.1)
+        app.draw()
+        # Sample inside the first and last segments, away from markers and labels.
+        for segment, color in ((0, MINT), (-2, REMAINING)):
+            position = (app.execution_route[segment] + app.execution_route[segment + 1]) / 2
+            self.assertEqual(app.canvas.get_at(app.xy(position))[:3], color)
+        for _ in range(100):
+            app.update(0.1)
+        self.assertEqual(app.phase, "complete")
+        np.testing.assert_array_equal(app.robot_point, app.planner.world.goal)
+        self.assertEqual(app.travelled, app.execution_distances[-1])
+        app.activate("drive")
+        self.assertEqual(app.phase, "driving")
+        self.assertEqual(app.travelled, 0)
+        np.testing.assert_array_equal(app.robot_point, app.planner.world.start)
+
+    def test_comparison_toggle_and_convergence_views(self):
+        import pygame
+        from simulator import Simulator
+        app = Simulator(Settings())
+        app.single_step()
+        app.activate("recent")
+        app.draw()  # A constant-fitness window with no safe route yet.
+        app.planner.run()
+        app.finish_search()
+        app.screen = pygame.display.set_mode((640, 400), pygame.RESIZABLE)
+        for name in ("full", "compare"):
+            x, y = app.buttons[name].center
+            app.handle_event(pygame.event.Event(pygame.MOUSEBUTTONDOWN, pos=(x // 2, y // 2), button=1))
+        self.assertFalse(app.show_first_safe)
+        self.assertFalse(app.recent_chart)
+        with patch.object(app, "text") as labels:
+            app.draw_graph()
+            self.assertIn("First safe · 5", [call.args[0] for call in labels.call_args_list])
+        for key in (pygame.K_f, pygame.K_z):
+            app.handle_event(pygame.event.Event(pygame.KEYDOWN, key=key))
+        self.assertTrue(app.show_first_safe)
+        self.assertTrue(app.recent_chart)
+        with patch.object(app, "text") as labels:
+            app.draw_graph()
+            shown = [call.args[0] for call in labels.call_args_list]
+            self.assertIn("300", shown)
+            self.assertIn("350", shown)
+            self.assertNotIn("First safe · 5", shown)
 
     def test_unsafe_best_route_is_not_executed(self):
         from simulator import Simulator

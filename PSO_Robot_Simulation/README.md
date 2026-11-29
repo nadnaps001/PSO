@@ -4,13 +4,12 @@ A classroom-ready, static 2D robot path-planning simulation in **Python + NumPy 
 One particle represents one complete waypoint route. PSO searches for a short,
 collision-free route with fewer sharp turns; a separate animation follows the validated route.
 
-![Final interface](preview.png)
+![Seed 7 with the dashed first safe route and the shorter validated route](preview.png)
 
-## Start here
+## Quick run
 
-Use **Python 3.12** for the tested setup. Extract the ZIP, then open the
-`PSO_Robot_Simulation` folder in VS Code. The terminal should be in the folder
-containing `simulator.py` and `requirements.txt`.
+Use **Python 3.12** and open a terminal in this folder (the one containing
+`simulator.py`). The live simulator needs a desktop display.
 
 **Windows / PowerShell**
 
@@ -20,10 +19,6 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe simulator.py
 ```
 
-These commands use the virtual environment directly; activation is unnecessary.
-In VS Code, install Microsoft's Python extension, choose **Python: Select Interpreter**,
-and select `.venv\Scripts\python.exe`.
-
 **macOS / Linux**
 
 ```bash
@@ -32,23 +27,21 @@ python3.12 -m venv .venv
 .venv/bin/python simulator.py
 ```
 
-In VS Code select `.venv/bin/python`. With that interpreter selected, running
-`simulator.py` with the Python extension also works.
-
-If your system uses `python3` for Python 3.12, use that command to create the
-environment. No GPU, dataset, image assets, or internet connection is needed
-after installing the two dependencies. Use a desktop Python session with a display
-for the live window; a normal Colab notebook is not a desktop Pygame environment.
+Press **Space** to start or pause the search, then **D** to drive the validated
+route. Press **E** to export results to `outputs/`, or **Esc** to quit. Add
+`--autoplay` to the simulator command to search and drive automatically.
+The commands use the virtual environment directly, so activation is unnecessary.
+In VS Code, select its Python executable as the interpreter.
 
 ## Give the live demonstration
 
 1. Open the simulator. Point out the messy candidate routes and the unsafe orange best route.
 2. Press **N** twice to advance exactly one PSO iteration each time. Explain that all waypoint coordinates update together.
 3. Press **Space** to resume. The default 350-iteration search takes about 10 seconds at the displayed 35 iterations per second.
-4. Pause midway. Highlight iteration, fitness, distance, clearance, and the convergence curve.
-5. Resume. The status becomes **Route validated** and the best route is mint green.
-6. Click **Drive robot** or press **D**. The robot takes about 9.5 seconds to follow the default route.
-7. Press **G** for a different seed and repeat. Discuss why the result can change.
+4. Pause midway. The convergence chart marks the first safe iteration. Click **Last 50** or press **Z** to inspect recent fitness changes on a linear scale.
+5. Resume until **Route validated** appears. Press **F** to toggle the dashed first safe route over the solid final route. On seed 7, the first safe route measures 183.63 units at iteration 5. The final route measures 113.60 units, a 38.1% reduction.
+6. Click **Drive robot** or press **D**. The bright trail shows where the robot has traveled. The sidebar counts down the distance along the remaining route. The default drive takes about 9.5 seconds.
+7. Click **Next seed** or press **G** and repeat. Discuss why the result can change.
 8. Press **E** to export the current best route and convergence history.
 
 To run both stages automatically:
@@ -66,12 +59,18 @@ You can always substitute its full path from the setup commands.
 | Advance one iteration and pause | N |
 | Execute validated route; replay after arrival | D / Drive robot |
 | Reset with the same seed | R / Reset same seed |
-| Reset with the next seed | G / New random seed |
+| Reset with the next seed | G / Next seed |
 | Show/hide current swarm routes | S |
 | Show/hide straight-line baseline | B |
+| Show/hide the first safe route once found | F / map overlay button |
+| Switch convergence between the full run and the last 50 iterations | Z / Full run / Last 50 |
 | Search at 15 / 35 / 90 iterations per second | 1 / 2 / 3 |
 | Export JSON and CSV | E |
 | Quit | Escape |
+
+The full-run chart uses `log(1 + fitness)` for vertical spacing. The recent view
+uses the fitness range over the latest 50 steps. Both label the axis in original
+fitness values. A flat line means the best score held steady over the displayed steps.
 
 Changing display speed changes presentation pacing, not the PSO equations or
 result for a fixed seed. The window can be resized; its layout retains its aspect ratio.
@@ -82,9 +81,9 @@ result for a fixed seed. The window can be resized; its layout retains its aspec
 |---|---|
 | `planner.py` | Geometry, objective, PSO update, waypoint decoding, robot interpolation |
 | `simulator.py` | Pygame drawing, controls, incremental search, robot animation, export |
-| `checks.py` | 18 geometry, optimizer, and simulator checks |
+| `checks.py` | Geometry, optimizer, playback, and interface checks |
 | `experiments.py` | Optional multi-seed parameter comparisons and Sphere/Rastrigin checks |
-| `TEACHING_GUIDE.md` | Concepts from scratch, equation example, code reading order, presentation notes |
+| [Theory.md](Theory.md) | Concepts from scratch, equation example, code reading order, presentation notes |
 | `VALIDATION.md` | Measured results and the scope of the checks |
 | `requirements.txt` | Two tested dependencies |
 | `example_output/` | Default route JSON and convergence CSV |
@@ -213,7 +212,9 @@ same particle/iteration budget, not a broad robotics benchmark.
 
 Pressing **E** writes `outputs/route.json` and `outputs/convergence.csv`.
 The JSON includes geometry, settings, route, metrics, safety flag, and whether
-optimization finished. Exporting midway honestly records an unfinished run.
+optimization finished. Its `first_safe` field records the route, iteration, and
+distance of the first collision-free best. It contains `null` until one is found.
+Exporting midway records an unfinished run.
 
 ```bash
 python simulator.py --headless --export outputs
